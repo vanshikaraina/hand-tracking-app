@@ -17,12 +17,9 @@ function App() {
   }, []);
 
   const initHandTracking = async () => {
-    // Step 1: Load MediaPipe AI model
     const vision = await FilesetResolver.forVisionTasks(
       "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm"
     );
-
-    // Step 2: Create hand landmarker
     handLandmarkerRef.current = await HandLandmarker.createFromOptions(vision, {
       baseOptions: {
         modelAssetPath:
@@ -32,8 +29,6 @@ function App() {
       runningMode: "VIDEO",
       numHands: 2,
     });
-
-    // Step 3: Start camera
     await startCamera();
   };
 
@@ -67,15 +62,33 @@ function App() {
       performance.now()
     );
 
-    // Clear canvas
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
     if (results.landmarks && results.landmarks.length > 0) {
       setHandCount(results.landmarks.length);
 
+      // Draw each hand skeleton
       results.landmarks.forEach((hand) => {
         drawHand(ctx, hand, canvas.width, canvas.height);
       });
+
+      // Draw elastic band when 2 hands detected
+      if (results.landmarks.length === 2) {
+        const hand1 = results.landmarks[0];
+        const hand2 = results.landmarks[1];
+
+        // Index fingertip = landmark 8
+        const finger1 = {
+          x: hand1[8].x * canvas.width,
+          y: hand1[8].y * canvas.height,
+        };
+        const finger2 = {
+          x: hand2[8].x * canvas.width,
+          y: hand2[8].y * canvas.height,
+        };
+
+        drawElasticBand(ctx, finger1, finger2);
+      }
     } else {
       setHandCount(0);
     }
@@ -83,18 +96,68 @@ function App() {
     animationRef.current = requestAnimationFrame(detectHands);
   };
 
+  const drawElasticBand = (ctx, p1, p2) => {
+    // Calculate distance between fingers
+    const dx = p2.x - p1.x;
+    const dy = p2.y - p1.y;
+    const distance = Math.sqrt(dx * dx + dy * dy);
+
+    // Stretch factor — more distance = more stretched
+    const stretchFactor = Math.min(distance / 200, 3);
+
+    // Color changes: green → yellow → red as it stretches
+    const r = Math.min(255, Math.floor(stretchFactor * 120));
+    const g = Math.max(0, Math.floor(255 - stretchFactor * 80));
+    const bandColor = `rgb(${r}, ${g}, 80)`;
+
+    // Midpoint for sag effect
+    const midX = (p1.x + p2.x) / 2;
+    const midY = (p1.y + p2.y) / 2;
+
+    // Sag increases with distance (like real elastic)
+    const sag = distance * 0.15 * stretchFactor;
+
+    // Draw multiple lines for thickness effect
+    for (let i = 0; i < 3; i++) {
+      const offset = (i - 1) * 3;
+      ctx.beginPath();
+      ctx.moveTo(p1.x, p1.y + offset);
+      ctx.quadraticCurveTo(
+        midX,
+        midY + sag + offset,
+        p2.x,
+        p2.y + offset
+      );
+      ctx.strokeStyle = bandColor;
+      ctx.lineWidth = 4 - i;
+      ctx.globalAlpha = 1 - i * 0.2;
+      ctx.stroke();
+    }
+
+    ctx.globalAlpha = 1;
+
+    // Glow effect on fingertip anchor points
+    [p1, p2].forEach((p) => {
+      const gradient = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, 20);
+      gradient.addColorStop(0, bandColor);
+      gradient.addColorStop(1, "transparent");
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 20, 0, Math.PI * 2);
+      ctx.fillStyle = gradient;
+      ctx.fill();
+    });
+  };
+
   const drawHand = (ctx, landmarks, width, height) => {
-    // Draw connections between landmarks
     const connections = [
-      [0, 1], [1, 2], [2, 3], [3, 4],       // Thumb
-      [0, 5], [5, 6], [6, 7], [7, 8],       // Index
-      [0, 9], [9, 10], [10, 11], [11, 12],  // Middle
-      [0, 13], [13, 14], [14, 15], [15, 16],// Ring
-      [0, 17], [17, 18], [18, 19], [19, 20],// Pinky
-      [5, 9], [9, 13], [13, 17],            // Palm
+      [0, 1], [1, 2], [2, 3], [3, 4],
+      [0, 5], [5, 6], [6, 7], [7, 8],
+      [0, 9], [9, 10], [10, 11], [11, 12],
+      [0, 13], [13, 14], [14, 15], [15, 16],
+      [0, 17], [17, 18], [18, 19], [19, 20],
+      [5, 9], [9, 13], [13, 17],
     ];
 
-    // Draw lines
     ctx.strokeStyle = "#00FF88";
     ctx.lineWidth = 2;
     connections.forEach(([a, b]) => {
@@ -106,14 +169,10 @@ function App() {
       ctx.stroke();
     });
 
-    // Draw dots on each landmark
     landmarks.forEach((point, index) => {
       const x = point.x * width;
       const y = point.y * height;
-
-      // Fingertips are bigger (4, 8, 12, 16, 20)
       const isFingertip = [4, 8, 12, 16, 20].includes(index);
-
       ctx.beginPath();
       ctx.arc(x, y, isFingertip ? 8 : 4, 0, Math.PI * 2);
       ctx.fillStyle = isFingertip ? "#FF3366" : "#00FF88";
@@ -137,7 +196,6 @@ function App() {
         </p>
       )}
 
-      {/* Hand counter */}
       <div style={{
         position: "absolute",
         top: 20,
@@ -148,6 +206,21 @@ function App() {
         fontFamily: "monospace"
       }}>
         Hands detected: {handCount}
+      </div>
+
+      {/* Instruction */}
+      <div style={{
+        position: "absolute",
+        top: 20,
+        left: "50%",
+        transform: "translateX(-50%)",
+        color: "white",
+        fontSize: "16px",
+        zIndex: 10,
+        fontFamily: "monospace",
+        opacity: 0.7
+      }}>
+        👆 Point both index fingers to stretch the band!
       </div>
 
       <div style={{ position: "relative" }}>
